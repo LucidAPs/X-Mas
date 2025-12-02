@@ -174,6 +174,26 @@ public class Main extends JavaPlugin implements Listener {
         }
 
         defineTreeLevels(); // Reload tree levels
+
+        // Rebind levels for existing trees based on level name
+        for (MagicTree tree : XMas.getAllTrees()) {
+            String name = tree.getLevel().getLevelName();
+            switch (name) {
+                case "sapling":
+                    tree.level = TreeLevel.SAPLING;
+                    break;
+                case "small_tree":
+                    tree.level = TreeLevel.SMALL_TREE;
+                    break;
+                case "tree":
+                    tree.level = TreeLevel.TREE;
+                    break;
+                case "magic_tree":
+                    tree.level = TreeLevel.MAGIC_TREE;
+                    break;
+            }
+        }
+
         LocaleManager.loadLocale(locale); // Reload locale
         heads = config.getStringList("xmas.presents"); // Reload heads list
         gifts = new ArrayList<>();

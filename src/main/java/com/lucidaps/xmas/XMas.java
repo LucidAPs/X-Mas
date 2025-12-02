@@ -36,6 +36,12 @@ class XMas {
 
     public static void addMagicTree(MagicTree tree) {
         trees.put(tree.getTreeUID(), tree);
+        // register in chunk map as well
+        long key = LocationUtils.getChunkKey(tree.getLocation());
+        trees_byChunk
+                .computeIfAbsent(key, k -> new ArrayList<>())
+                .add(tree);
+
         tree.build();
     }
 
@@ -52,7 +58,15 @@ class XMas {
         tree.unbuild();
         TreeSerializer.removeTree(tree);
         trees.remove(tree.getTreeUID());
-        trees_byChunk.remove(LocationUtils.getChunkKey(tree.getLocation()));
+
+        long key = LocationUtils.getChunkKey(tree.getLocation());
+        List<MagicTree> list = trees_byChunk.get(key);
+        if (list != null) {
+            list.remove(tree);
+            if (list.isEmpty()) {
+                trees_byChunk.remove(key);
+            }
+        }
     }
 
     public static void processPresent(Block block, Player player) {

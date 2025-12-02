@@ -12,13 +12,22 @@ class MagicTask extends BukkitRunnable {
 
     @Override
     public void run() {
-        if (Main.inProgress)
-            for (MagicTree tree : XMas.getAllTrees()) {
-                tree.update();
+        // If holiday auto-end reached, end once and then stop doing work
+        if (Main.autoEnd && Main.endTime < System.currentTimeMillis()) {
+            if (Main.inProgress) {
+                xmas.end(); // sets inProgress = false & plugin-enabled = false in config
             }
-        if ((Main.autoEnd && Main.endTime < System.currentTimeMillis()) || !Main.inProgress) {
-            xmas.end();
-            cancel();
+            return; // don't cancel the task, just stop ticking trees
+        }
+
+        // Plugin manually disabled in config or via command
+        if (!Main.inProgress) {
+            return;
+        }
+
+        // Normal operation: tick all trees
+        for (MagicTree tree : XMas.getAllTrees()) {
+            tree.update();
         }
     }
 }

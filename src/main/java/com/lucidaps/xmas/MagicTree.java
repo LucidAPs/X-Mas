@@ -109,15 +109,21 @@ public class MagicTree {
     }
 
     public void update() {
-        if (Main.inProgress) {
-            if (level.getGiftDelay() > 0) {
-                if (presentCounter == 0) {
-                    spawnPresent();
-                    presentCounter = (long) ((level.getGiftDelay() * 1.25 - level.getGiftDelay() * 0.75) + level.getGiftDelay() * 0.75);
-                }
-                presentCounter--;
-            }
+        if (!Main.inProgress) return;
+        if (level.getGiftDelay() <= 0) return;
+
+        if (presentCounter <= 0) {
+            spawnPresent();
+
+            long base = level.getGiftDelay();
+            long min = (long) (base * 0.75);
+            long max = (long) (base * 1.25);
+            long range = Math.max(1, max - min); // avoid 0
+
+            presentCounter = min + (long) (Main.RANDOM.nextDouble() * range);
         }
+
+        presentCounter--;
     }
 
     public void playParticles()
