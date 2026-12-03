@@ -2,64 +2,38 @@ package com.lucidaps.xmas;
 
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
 
-import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 public class StructureTemplate {
-    private final HashMap<Vector, Material> struct;
+    private final Map<Vector, Material> structure;
 
-    public StructureTemplate(HashMap<Vector, Material> hashMap) {
-        this.struct = hashMap;
-    }
-
-    public void set(Vector vector, Material material) {
-        struct.put(vector, material);
-    }
-
-    private Material get(Vector vec) {
-        return struct.get(vec);
+    public StructureTemplate(Map<Vector, Material> structure) {
+        this.structure = Map.copyOf(structure);
     }
 
     public Set<Vector> getAllLocations() {
-        return struct.keySet();
+        return structure.keySet();
     }
 
-    public Collection<Material> getAllMaterials() {
-        return struct.values();
-    }
-
-    public boolean canGrow(Location start) {
-        Vector nLoc;
-        for (Vector cVec : getAllLocations()) {
-            nLoc = start.toVector().add(cVec);
-            if (start.getBlock().getType().isSolid() || nLoc.getY() > start.getWorld().getMaxHeight()) {
-                return !getAllLocations().contains(nLoc);
+    Map<Block, Material> footprint(Location base) {
+        World world = base.getWorld();
+        Map<Block, Material> blocks = new HashMap<>();
+        for (var entry : structure.entrySet()) {
+            Vector offset = entry.getKey();
+            int y = base.getBlockY() + offset.getBlockY();
+            if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                return Map.of();
             }
+            Block block = world.getBlockAt(base.getBlockX() + offset.getBlockX(), y,
+                    base.getBlockZ() + offset.getBlockZ());
+            blocks.put(block, entry.getValue());
         }
-        return true;
-    }
-
-    /**
-     * @param start where start to build
-     * @return Set of all placed blocks
-     */
-    public Set<Block> build(Location start) {
-        Set<Block> blocks = new HashSet<>();
-        Location cLoc;
-        Block cBlock;
-        for (Vector cVec : getAllLocations()) {
-            cLoc = start.clone().add(cVec);
-            cBlock = cLoc.getBlock();
-            cBlock.setType(get(cVec));
-            blocks.add(cBlock);
-        }
-
         return blocks;
     }
-
 }

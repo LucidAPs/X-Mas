@@ -8,49 +8,36 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.Event;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.event.block.*;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
-import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
 import com.lucidaps.xmas.utils.TextUtils;
 
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 class Events implements Listener {
-    private final Map<UUID, Long> destroyers = new HashMap<>();
+    static final NamespacedKey CRYSTAL = new NamespacedKey(Main.getInstance(), "crystal");
+    private record Confirmation(UUID tree, long time) {}
+    private final Map<UUID, Confirmation> destroyers = new HashMap<>();
 
     public void registerListener() {
         Bukkit.getPluginManager().registerEvents(this, Main.getInstance());
     }
 
 
-    @EventHandler
-    public void onPlayerOpenPresent(PlayerInteractEvent event) {
-        if (event.getHand() == EquipmentSlot.OFF_HAND) return; // Event firing for both hands
-        if (event.getAction() == Action.RIGHT_CLICK_BLOCK) {
-            Block block = event.getClickedBlock();
-            if (block != null && block.getType() == Material.PLAYER_HEAD) {
-                XMas.processPresent(block, event.getPlayer());
-            }
-        }
-    }
-
-    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGHEST)
-    public void onPlayerOpenPresent(BlockBreakEvent event) {
-        Block block = event.getBlock();
-        if (block != null && block.getType() == Material.PLAYER_HEAD) {
-            XMas.processPresent(block, event.getPlayer());
-        }
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBreakPresent(BlockBreakEvent event) {
+        if (XMas.processPresent(event.getBlock(), event.getPlayer())) event.setCancelled(true);
     }
 
     // Prevent bonemeal on magic tree
@@ -63,12 +50,18 @@ class Events implements Listener {
                         event.setCancelled(true);
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerClickBlock(PlayerInteractEvent event) {
         if (event.getHand() == EquipmentSlot.OFF_HAND) return; //Event firing for both hands
         Player player = event.getPlayer();
         if (event.getAction() == Action.RIGHT_CLICK_BLOCK) {
             Block block = event.getClickedBlock();
+            if (block == null || event.useInteractedBlock() == Event.Result.DENY) return;
+            if (XMas.processPresent(block, player)) {
+                event.setCancelled(true);
+                return;
+            }
+            boolean mayUseItem = event.useItemInHand() != Event.Result.DENY;
             if (MagicTree.isBlockBelongs(block)) {
                 event.setCancelled(true);
                 MagicTree tree = MagicTree.getTreeByBlock(block);
@@ -79,10 +72,9 @@ class Events implements Listener {
                                 TextUtils.sendMessage(player, LocaleManager.GROW_NOT_ENOUGH_PLACE);
                             }
                         } else {
-                            if (event.getItem() != null) {
+                            if (mayUseItem && event.getItem() != null) {
                                 ItemStack is = event.getItem();
                                 if (tree.grow(is.getType())) {
-                                    TextUtils.sendMessage(player, LocaleManager.GROW_LVL_PROGRESS);
                                     if (player.getGameMode() != GameMode.CREATIVE) {
                                         if (is.getAmount() > 1) {
                                             is.setAmount(is.getAmount() - 1);
@@ -114,34 +106,28 @@ class Events implements Listener {
                         TextUtils.sendMessage(player, LocaleManager.DESTROY_FAIL_OWNER);
                     }
                 }
-            } else {
-                if (block.getType() == Material.SPRUCE_SAPLING) {
-                    ItemStack is = event.getItem();
-                    if (is != null)
-                        if (Main.inProgress) {
-                            if (XMas.getTreesPlayerOwn(player).size() < Main.MAX_TREE_COUNT) {
-                                if (is.getType() == XMas.XMAS_CRYSTAL.getType() && is.hasItemMeta() && is.getItemMeta().hasLore()) {
-                                    ItemMeta im = is.getItemMeta();
-                                    if (im.getLore().equals(XMas.XMAS_CRYSTAL.getItemMeta().getLore())) {
-                                        if (player.getGameMode() != GameMode.CREATIVE) {
-                                            if (is.getAmount() > 1) {
-                                                is.setAmount(is.getAmount() - 1);
-                                            } else {
-                                                event.getPlayer().getInventory().setItemInMainHand(new ItemStack(Material.AIR));
-                                            }
-                                        }
-                                        XMas.createMagicTree(player, block.getLocation());
-                                    }
-                                }
-                            } else {
-                                TextUtils.sendMessage(player, LocaleManager.TREE_LIMIT);
-                            }
-                        } else {
-                            TextUtils.sendMessage(player, LocaleManager.TIMEOUT);
-                        }
+            } else if (mayUseItem && block.getType() == Material.SPRUCE_SAPLING && isCrystal(event.getItem())) {
+                event.setCancelled(true);
+                if (!Main.inProgress) {
+                    TextUtils.sendMessage(player, LocaleManager.TIMEOUT);
+                } else if (XMas.getTreesPlayerOwn(player).size() >= Main.MAX_TREE_COUNT) {
+                    TextUtils.sendMessage(player, LocaleManager.TREE_LIMIT);
+                } else if (!XMas.createMagicTree(player, block.getLocation())) {
+                    TextUtils.sendMessage(player, LocaleManager.GROW_NOT_ENOUGH_PLACE);
+                } else if (player.getGameMode() != GameMode.CREATIVE) {
+                    event.getItem().subtract();
                 }
             }
         }
+    }
+
+    private boolean isCrystal(ItemStack item) {
+        if (item == null || item.getType() != Material.EMERALD) return false;
+        if (Boolean.TRUE.equals(item.getPersistentDataContainer().get(CRYSTAL, PersistentDataType.BOOLEAN))) return true;
+        // Recognize crystals issued before the ownership marker was added.
+        ItemMeta meta = item.getItemMeta();
+        return meta.hasLore() && meta.hasDisplayName() && meta.getDisplayName().equals(LocaleManager.CRYSTAL_NAME)
+                && LocaleManager.CRYSTAL_LORE.equals(meta.getLore());
     }
 
     @EventHandler
@@ -156,28 +142,17 @@ class Events implements Listener {
 
     @EventHandler
     public void onBlockBreakByExplosion(EntityExplodeEvent event) {
-        for (Block block : event.blockList()) {
-            if (MagicTree.isBlockBelongs(block))
-                event.setCancelled(true);
-        }
+        event.blockList().removeIf(MagicTree::isBlockBelongs);
     }
 
     @EventHandler
-    public void onItemSpawn(ItemSpawnEvent event) {
-        ItemStack item = event.getEntity().getItemStack();
-        if (item.getType() == Material.PLAYER_HEAD) {
-            SkullMeta meta = (SkullMeta) item.getItemMeta();
-            if (meta.getOwner() != null && Main.getHeads().contains(meta.getOwner())) {
-                event.setCancelled(true);
-            }
-        }
+    public void onBlockExplosion(BlockExplodeEvent event) {
+        event.blockList().removeIf(MagicTree::isBlockBelongs);
     }
 
     @EventHandler
     public void onPistonRetract(BlockPistonRetractEvent event) {
-        if (MagicTree.isBlockBelongs(event.getBlock())) {
-            event.setCancelled(true);
-        }
+        if (event.getBlocks().stream().anyMatch(MagicTree::isBlockBelongs)) event.setCancelled(true);
     }
 
     @EventHandler
@@ -200,7 +175,7 @@ class Events implements Listener {
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerBreakBlock(BlockBreakEvent event) {
         Player player = event.getPlayer();
         Block block = event.getBlock();
@@ -209,23 +184,24 @@ class Events implements Listener {
             MagicTree tree = MagicTree.getTreeByBlock(block);
             switch (block.getType()) {
                 case SPRUCE_LOG:
-                    if (player.getUniqueId().equals(tree.getOwner()) || player.hasPermission("xmas.admin")) {
-                        if (Main.inProgress)
-                            if (destroyers.containsKey(player.getUniqueId()) && System.currentTimeMillis() - destroyers.get(player.getUniqueId()) <= 10000) {
-                                XMas.removeTree(tree);
-                                if (Main.inProgress)
-                                    TextUtils.sendMessage(player, ChatColor.DARK_RED + LocaleManager.MONSTER);
-                            } else {
-                                destroyers.put(player.getUniqueId(), System.currentTimeMillis());
-                                if (Main.inProgress)
-                                    TextUtils.sendMessage(player, ChatColor.RED + LocaleManager.DESTROY_WARNING);
-                                TextUtils.sendMessage(player, ChatColor.DARK_RED + LocaleManager.DESTROY_TUT);
-                            }
-                        else {
-                            tree.end();
-                        }
-                    } else {
+                case SPRUCE_SAPLING:
+                    if (!player.getUniqueId().equals(tree.getOwner()) && !player.hasPermission("xmas.admin")) {
                         TextUtils.sendMessage(player, LocaleManager.DESTROY_FAIL_OWNER);
+                    } else if (!Main.inProgress) {
+                        tree.end();
+                    } else {
+                        long now = System.currentTimeMillis();
+                        var previous = destroyers.put(player.getUniqueId(), new Confirmation(tree.getTreeUID(), now));
+                        if (previous != null && previous.tree().equals(tree.getTreeUID()) && now - previous.time() <= 10000) {
+                            destroyers.remove(player.getUniqueId());
+                            XMas.removeTree(tree);
+                            TextUtils.sendMessage(player, LocaleManager.MONSTER);
+                        } else {
+                            String warning = block.getType() == Material.SPRUCE_LOG
+                                    ? LocaleManager.DESTROY_WARNING : LocaleManager.DESTROY_SAPLING;
+                            TextUtils.sendMessage(player, warning);
+                            TextUtils.sendMessage(player, LocaleManager.DESTROY_TUT);
+                        }
                     }
                     break;
                 case SPRUCE_LEAVES:
@@ -234,25 +210,6 @@ class Events implements Listener {
                         TextUtils.sendMessage(player, ChatColor.DARK_GREEN + LocaleManager.DESTROY_LEAVES_SANTA);
                     if (player.getUniqueId().equals(tree.getOwner()) || player.hasPermission("xmas.admin")) {
                         TextUtils.sendMessage(player, ChatColor.RED + LocaleManager.DESTROY_LEAVES_TUT);
-                    } else {
-                        TextUtils.sendMessage(player, LocaleManager.DESTROY_FAIL_OWNER);
-                    }
-                    break;
-                case SPRUCE_SAPLING:
-                    if (player.getUniqueId().equals(tree.getOwner()) || player.hasPermission("xmas.admin")) {
-                        if (Main.inProgress) {
-                            if (destroyers.containsKey(player.getUniqueId()) && System.currentTimeMillis() - destroyers.get(player.getUniqueId()) <= 10000) {
-                                XMas.removeTree(tree);
-                                TextUtils.sendMessage(player, ChatColor.RED + LocaleManager.MONSTER);
-                            } else {
-                                destroyers.put(player.getUniqueId(), System.currentTimeMillis());
-                                if (Main.inProgress)
-                                    TextUtils.sendMessage(player, ChatColor.RED + LocaleManager.DESTROY_SAPLING);
-                                TextUtils.sendMessage(player, ChatColor.DARK_RED + LocaleManager.DESTROY_TUT);
-                            }
-                        } else {
-                            tree.end();
-                        }
                     } else {
                         TextUtils.sendMessage(player, LocaleManager.DESTROY_FAIL_OWNER);
                     }
@@ -299,13 +256,11 @@ class Events implements Listener {
     @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGHEST)
     private void chunkLoad(ChunkLoadEvent e)
     {
-        Collection<MagicTree> trees = XMas.getAllTreesInChunk(e.getChunk());
-        if(trees == null)
-            return;
-        for(MagicTree tree : trees)
-        {
-            if(tree.hasScheduledPresents())
-                tree.spawnScheduledPresents();
-        }
+        XMas.chunkLoaded(e.getChunk());
+    }
+
+    @EventHandler
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        destroyers.remove(event.getPlayer().getUniqueId());
     }
 }

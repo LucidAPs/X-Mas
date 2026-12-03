@@ -1,55 +1,53 @@
 package com.lucidaps.xmas;
 
-import org.bukkit.Color;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.particle.Particle;
+import com.github.retrooper.packetevents.protocol.particle.data.ParticleDustData;
+import com.github.retrooper.packetevents.protocol.particle.type.ParticleType;
+import com.github.retrooper.packetevents.protocol.particle.type.ParticleTypes;
+import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.util.Vector3f;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerParticle;
 import org.bukkit.Location;
-import org.bukkit.Particle;
-import org.bukkit.Particle.DustOptions;
 import org.bukkit.entity.Player;
 
-import java.util.Random;
+import java.util.Collection;
+import java.util.List;
 
 public class ParticleContainer {
+    static final int RANGE = 16;
+    private static final List<ParticleDustData> COLORS = List.of(
+            new ParticleDustData(1f, 0, 255, 0), new ParticleDustData(1f, 255, 0, 0),
+            new ParticleDustData(1f, 0, 255, 255), new ParticleDustData(1f, 255, 255, 0),
+            new ParticleDustData(1f, 0, 0, 255), new ParticleDustData(1f, 255, 0, 255));
 
-    final static DustOptions[] COLORS = new DustOptions[]{
-            new DustOptions(Color.LIME, 1f),
-            new DustOptions(Color.RED, 1f),
-            new DustOptions(Color.AQUA, 1f),
-            new DustOptions(Color.YELLOW, 1f),
-            new DustOptions(Color.BLUE, 1f),
-            new DustOptions(Color.FUCHSIA, 1f)
-    };
-    final static Random random = new Random("Happy 2020!".hashCode());
-
-    private final Particle type;
-    private final float offsetX;
-    private final float offsetY;
-    private final float offsetZ;
+    private final ParticleType<?> type;
+    private final Vector3f offset;
     private final float speed;
     private final int count;
 
-    public ParticleContainer(Particle type, float offsetX, float offsetY, float offsetZ, float speed, int count) {
+    ParticleContainer(ParticleType<?> type, float x, float y, float z, float speed, int count) {
         this.type = type;
-        this.offsetX = offsetX;
-        this.offsetY = offsetY;
-        this.offsetZ = offsetZ;
+        this.offset = new Vector3f(x, y, z);
         this.speed = speed;
         this.count = count;
     }
 
-    public void playEffect(Location location) {
-        location = location.clone(); // prevent chaning pos of object
-        location.add(0.5, 0.5, 0.5); // A small fix
-        for (Player player : location.getWorld().getPlayers())
-            if (player.getLocation().distance(location) < 16) {
-                try {
-                    if (type == Particle.DUST) {
-                        player.spawnParticle(type, location, count, offsetX, offsetY, offsetZ, speed, COLORS[random.nextInt(6)]);
-                    } else {
-                        player.spawnParticle(type, location, count, offsetX, offsetY, offsetZ, speed);
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
+    public void playEffect(Location block) {
+        playEffect(block, block.getNearbyPlayers(RANGE + 1));
+    }
+
+    void playEffect(Location block, Collection<Player> viewers) {
+        Location center = block.clone().add(0.5, 0.5, 0.5);
+        Vector3d position = new Vector3d(center.getX(), center.getY(), center.getZ());
+        Particle<?> particle = type == ParticleTypes.DUST
+                ? new Particle<>(ParticleTypes.DUST, COLORS.get(Main.RANDOM.nextInt(COLORS.size())))
+                : new Particle<>(type);
+        for (Player viewer : viewers) {
+            if (viewer.getLocation().distanceSquared(center) < RANGE * RANGE) {
+                var packet = new WrapperPlayServerParticle(particle, false, position, offset, speed, count);
+                PacketEvents.getAPI().getPlayerManager().sendPacket(viewer, packet);
             }
+        }
     }
 }

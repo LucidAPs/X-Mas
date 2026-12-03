@@ -1,6 +1,5 @@
 package com.lucidaps.xmas.utils;
 
-import org.apache.commons.text.WordUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
@@ -10,6 +9,8 @@ import com.lucidaps.xmas.MagicTree;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.StringJoiner;
 
 public class TextUtils {
 
@@ -25,7 +26,12 @@ public class TextUtils {
                 if (tree.getLevelupRequirements().containsKey(cMaterial))
                     treeReq = tree.getLevelupRequirements().get(cMaterial);
 
-                list.add(ChatColor.BOLD + "" + (treeReq == 0 ? ChatColor.GREEN + "" + ChatColor.STRIKETHROUGH : ChatColor.RED) + WordUtils.capitalizeFully(String.valueOf(cMaterial).replace('_', ' ') + " : " + (levelReq - treeReq + " / " + levelReq)));
+                StringJoiner name = new StringJoiner(" ");
+                for (String word : cMaterial.name().toLowerCase(Locale.ROOT).split("_")) {
+                    name.add(Character.toUpperCase(word.charAt(0)) + word.substring(1));
+                }
+                String color = treeReq == 0 ? ChatColor.GREEN + "" + ChatColor.STRIKETHROUGH : ChatColor.RED.toString();
+                list.add(ChatColor.BOLD + color + name + " : " + (levelReq - treeReq) + " / " + levelReq);
             }
         return list;
     }

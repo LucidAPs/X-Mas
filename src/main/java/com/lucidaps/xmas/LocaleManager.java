@@ -84,36 +84,15 @@ public class LocaleManager {
     }
 
     private static String getString(String path) {
-        if (locale == null)
-            throw new NullPointerException("Locale not loaded");
-
-        try {
-            String message = ChatColor.translateAlternateColorCodes('&', locale.getString(path));
-            return message.contains("_UNUSED") ? null : message;
-        } catch (NullPointerException e) {
-            TextUtils.sendConsoleMessage(ChatColor.DARK_RED + "Unable to find '" + path + "' in locale " + Main.getInstance().getConfig().getString("core.locale") + ". Bad File?");
-            TextUtils.sendConsoleMessage(ChatColor.DARK_RED + "Using default locale to get value");
-            return def_locale.getString(path);
-        }
+        String message = locale.getString(path, def_locale.getString(path));
+        if (message == null || message.contains("_UNUSED")) return null;
+        return ChatColor.translateAlternateColorCodes('&', message);
     }
 
     private static List<String> getStringList(String path) {
-        if (locale == null)
-            throw new NullPointerException("Locale not loaded");
-
-        try {
-            List<String> raw = locale.getStringList(path);
-            List<String> list = new ArrayList<>();
-            for (String s : raw) {
-                list.add(ChatColor.translateAlternateColorCodes('&', s));
-            }
-            return list;
-
-        } catch (IllegalArgumentException e) {
-            TextUtils.sendConsoleMessage(ChatColor.DARK_RED + "Unable to find '" + path + "' in locale " + Main.getInstance().getConfig().getString("core.locale") + ". Bad File?");
-            TextUtils.sendConsoleMessage(ChatColor.DARK_RED + "Using default locale to get value");
-            return def_locale.getStringList(path);
-        }
-
+        List<String> lines = locale.isList(path) ? locale.getStringList(path) : def_locale.getStringList(path);
+        List<String> translated = new ArrayList<>();
+        for (String line : lines) translated.add(ChatColor.translateAlternateColorCodes('&', line));
+        return translated;
     }
 }

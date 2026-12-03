@@ -1,0 +1,11 @@
+name: X-Mas
+version: ${project.version}
+main: com.lucidaps.xmas.Main
+load: POSTWORLD
+api-version: '26.3'
+depend: [packetevents]
+softdepend: [Multiverse-Core, PlotMe, PlotSquared, Plotz]
+commands:
+ xmas:
+  usage: Use /<command> help to see help
+  permission: xmas.admin

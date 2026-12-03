@@ -23,6 +23,7 @@ bin
 *.jar
 *.log
 *.yml
+!src/main/resources/**/*.yml
 
 # IntelliJ IDEA specific ignores
 .idea/

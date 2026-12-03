@@ -1,329 +1,311 @@
 package com.lucidaps.xmas;
 
-import com.destroystokyo.paper.profile.PlayerProfile;
 import org.bukkit.*;
 import org.bukkit.FireworkEffect.Type;
 import org.bukkit.block.*;
 import org.bukkit.block.data.Rotatable;
+import org.bukkit.block.data.type.Leaves;
 import org.bukkit.entity.Firework;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.FireworkMeta;
 import org.bukkit.metadata.FixedMetadataValue;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.profile.PlayerTextures;
 import org.bukkit.util.Vector;
 
-import java.net.MalformedURLException;
-import java.net.URL;
 import java.util.*;
-import java.util.Map.Entry;
-import java.util.concurrent.ConcurrentHashMap;
 
 public class MagicTree {
-    private static final ConcurrentHashMap<Block, UUID> blockAssociation = new ConcurrentHashMap<>();
+    private static final Map<Block, MagicTree> blockAssociation = new HashMap<>();
+    static final NamespacedKey PRESENT_TREE = new NamespacedKey(Main.getInstance(), "present_tree");
+    private static final BlockFace[] ROTATIONS = {BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST};
     private final UUID owner;
     private final Location location;
     private final UUID treeuid;
     TreeLevel level;
     private Map<Material, Integer> levelupRequirements;
-    private Set<Block> blocks;
-    private long presentCounter;
+    private Map<Block, Material> blocks;
+    private boolean built;
+    private boolean checkOnLoad = true;
+    private long presentTicks;
     private int scheduledPresents;
 
     public MagicTree(UUID owner, TreeLevel level, Location location) {
-        this.treeuid = UUID.randomUUID();
-        this.owner = owner;
-        this.level = level;
-        this.location = location;
-        this.levelupRequirements = new HashMap<>(level.getLevelupRequirements());
-        if (Main.inProgress)
-            build();
-        presentCounter = 0;
-        scheduledPresents = 0;
+        this(owner, UUID.randomUUID(), level, location, level.getLevelupRequirements(), 0, 0, false);
     }
 
-    public MagicTree(UUID owner, UUID uid, TreeLevel level, Location location, Map<Material, Integer> levelupRequirements,
-                     long presentCounter, int scheduledPresents) {
+    MagicTree(UUID owner, UUID uid, TreeLevel level, Location location, Map<Material, Integer> requirements,
+              long presentTicks, int scheduledPresents, boolean built) {
         this.owner = owner;
         this.treeuid = uid;
         this.level = level;
         this.location = location;
-        this.levelupRequirements = new HashMap<>(levelupRequirements);
-        this.presentCounter = 0;
-        this.presentCounter = presentCounter;
-        if (Main.inProgress)
-            build();
-        this.scheduledPresents = scheduledPresents;
+        this.levelupRequirements = new HashMap<>(requirements);
+        this.presentTicks = Math.max(0, presentTicks);
+        this.scheduledPresents = Math.clamp(scheduledPresents, 0, 8);
+        this.blocks = level.getStructureTemplate().footprint(location);
+        this.built = built;
     }
 
     public static MagicTree getTreeByBlock(Block block) {
-        return XMas.getTree(blockAssociation.get(block));
+        MagicTree tree = blockAssociation.get(block);
+        return tree != null && tree.built && tree.matches(block) ? tree : null;
     }
 
     public static boolean isBlockBelongs(Block block) {
-        return blockAssociation.containsKey(block);
+        return getTreeByBlock(block) != null;
     }
 
-    public UUID getOwner() {
-        return owner;
+    private boolean matches(Block block) {
+        return block.getY() < location.getBlockY() || block.getType() == blocks.get(block);
     }
 
-    public Player getPlayerOwner() {
-        if (Bukkit.getPlayer(owner) != null) {
-            return Bukkit.getPlayer(owner);
+    public UUID getOwner() { return owner; }
+    public TreeLevel getLevel() { return level; }
+    public Location getLocation() { return location; }
+    public Map<Material, Integer> getLevelupRequirements() { return levelupRequirements; }
+    public UUID getTreeUID() { return treeuid; }
+    public long getPresentTicks() { return presentTicks; }
+    public int getScheduledPresents() { return scheduledPresents; }
+    boolean isBuilt() { return built; }
+
+    private static boolean loaded(Block block) {
+        return block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4);
+    }
+
+    boolean attach() {
+        if (blocks.isEmpty() || blocks.keySet().stream().anyMatch(blockAssociation::containsKey)) return false;
+        blocks.keySet().forEach(b -> blockAssociation.put(b, this));
+        return true;
+    }
+
+    void detach() {
+        blocks.keySet().forEach(b -> blockAssociation.remove(b, this));
+    }
+
+    // A legacy shutdown or an interrupted world save can leave the YAML ahead of the chunk data.
+    void restoreIfLoaded() {
+        if (checkOnLoad && canPlace(blocks, true)) {
+            boolean migrated = !built;
+            place(blocks);
+            if (migrated) save();
+            spawnScheduledPresents();
         }
-        return null;
     }
 
-    public TreeLevel getLevel() {
-        return level;
+    private boolean canPlace(Map<Block, Material> footprint, boolean restoring) {
+        if (footprint.isEmpty()) return false;
+        for (var entry : footprint.entrySet()) {
+            Block block = entry.getKey();
+            MagicTree associated = blockAssociation.get(block);
+            if (!loaded(block) || (associated != null && associated != this)) return false;
+            if (block.getY() < location.getBlockY()) continue; // Leave the original soil intact.
+            Material actual = block.getType();
+            if (actual.isAir() || (built && actual == blocks.get(block))) continue;
+            if (restoring && actual == entry.getValue()) continue;
+            if (!built && entry.getValue() == Material.SPRUCE_SAPLING && actual == Material.SPRUCE_SAPLING) continue;
+            return false;
+        }
+        return true;
     }
 
-    public Location getLocation() {
-        return location;
+    boolean plant() {
+        if (!canPlace(blocks, false) || !attach()) return false;
+        place(blocks);
+        return true;
     }
 
-    public Map<Material, Integer> getLevelupRequirements() {
-        return levelupRequirements;
+    private void place(Map<Block, Material> footprint) {
+        for (var entry : footprint.entrySet()) {
+            Block block = entry.getKey();
+            if (block.getY() < location.getBlockY()) continue;
+            if (block.getType() != entry.getValue()) block.setType(entry.getValue(), false);
+            if (entry.getValue() == Material.SPRUCE_LEAVES && block.getBlockData() instanceof Leaves leaves && !leaves.isPersistent()) {
+                leaves.setPersistent(true);
+                block.setBlockData(leaves, false);
+            }
+        }
+        built = true;
+        checkOnLoad = false;
     }
 
     public boolean grow(Material material) {
-        if (levelupRequirements.containsKey(material)) {
-            if (levelupRequirements.get(material) <= 1) {
-                levelupRequirements.remove(material);
-            } else {
-                levelupRequirements.put(material, levelupRequirements.get(material) - 1);
+        Integer needed = levelupRequirements.get(material);
+        if (!built || needed == null) return false;
+        if (needed == 1) levelupRequirements.remove(material);
+        else levelupRequirements.put(material, needed - 1);
+        save();
+        var viewers = nearbyViewers();
+        for (var entry : blocks.entrySet()) {
+            if (entry.getValue() == Material.SPRUCE_LEAVES || entry.getValue() == Material.SPRUCE_SAPLING) {
+                Effects.GROW.playEffect(entry.getKey().getLocation(), viewers);
             }
-            for (Block block : blocks) {
-                if (block.getType() == Material.SPRUCE_LEAVES || block.getType() == Material.SPRUCE_SAPLING) {
-                    Effects.GROW.playEffect(block.getLocation());
-                    for (int i = 0; i <= 3; i++)
-                        location.getWorld().playSound(location, Sound.ENTITY_PLAYER_LEVELUP, 1, Main.RANDOM.nextFloat() + 0.2f);
-                }
-            }
-            save();
-            return true;
         }
-        return false;
+        location.getWorld().playSound(location, Sound.ENTITY_PLAYER_LEVELUP, 1, Main.RANDOM.nextFloat() + 0.2f);
+        return true;
     }
 
     public void update() {
-        if (!Main.inProgress) return;
-        if (level.getGiftDelay() <= 0) return;
-
-        if (presentCounter <= 0) {
+        long delay = level.getGiftDelay();
+        if (!built || delay <= 0 || !Main.presentsEnabled()) return;
+        presentTicks -= Main.updatePeriod();
+        if (presentTicks <= 0) {
+            spawnScheduledPresents();
             spawnPresent();
-
-            long base = level.getGiftDelay();
-            long min = (long) (base * 0.75);
-            long max = (long) (base * 1.25);
-            long range = Math.max(1, max - min); // avoid 0
-
-            presentCounter = min + (long) (Main.RANDOM.nextDouble() * range);
+            presentTicks = Math.max(1, (long) (delay * (0.75 + Main.RANDOM.nextDouble() * 0.5)));
         }
-
-        presentCounter--;
+        save();
     }
 
-    public void playParticles()
-    {
-        if (blocks != null && blocks.size() > 0) {
-            for (Block block : blocks) {
-                if(!block.getWorld().isChunkLoaded(block.getX() / 16, block.getZ() / 16))
-                    continue;
-                if (block.getType() == Material.SPRUCE_LEAVES) {
-                    if (level.getSwagEffect() != null) {
-                        level.getSwagEffect().playEffect(block.getLocation());
-                    }
-                }
-                if (block.getType() == Material.SPRUCE_LOG) {
-                    if (level.getBodyEffect() != null) {
-                        level.getBodyEffect().playEffect(block.getLocation());
-                    }
-                }
-                if (level.getAmbientEffect() != null) {
-                    level.getAmbientEffect().playEffect(location.clone().add(0, level.getTreeHeight(), 0));
-                }
-            }
+    private Collection<Player> nearbyViewers() {
+        return location.getNearbyPlayers(ParticleContainer.RANGE + level.getTreeHeight() + 3);
+    }
+
+    public void playParticles() {
+        if (!built || !loaded(location.getBlock())) return;
+        Collection<Player> viewers = nearbyViewers();
+        if (viewers.isEmpty()) return;
+        for (var entry : blocks.entrySet()) {
+            Block block = entry.getKey();
+            ParticleContainer effect = switch (entry.getValue()) {
+                case SPRUCE_LEAVES -> level.getSwagEffect();
+                case SPRUCE_LOG -> level.getBodyEffect();
+                default -> null;
+            };
+            if (effect != null && loaded(block) && matches(block)) effect.playEffect(block.getLocation(), viewers);
+        }
+        if (level.getAmbientEffect() != null) {
+            level.getAmbientEffect().playEffect(location.clone().add(0, level.getTreeHeight(), 0), viewers);
         }
     }
+
+    public boolean canLevelUp() { return levelupRequirements.isEmpty(); }
 
     public boolean tryLevelUp() {
-
-        if (level.hasNext()) {
-            if (level.nextLevel.getStructureTemplate().canGrow(location)) {
-                levelUp();
-                return true;
-            }
+        if (!built || !canLevelUp() || !level.hasNext()) return false;
+        TreeLevel next = level.getNextLevel();
+        var footprint = next.getStructureTemplate().footprint(location);
+        if (!canPlace(footprint, false)) return false;
+        for (Block block : blocks.keySet()) {
+            if (!footprint.containsKey(block) && matches(block)) block.setType(Material.AIR, false);
         }
-
-        return false;
-    }
-
-    private void levelUp() {
-        unbuild();
-        this.level = level.nextLevel;
-        this.levelupRequirements = new HashMap<>(level.getLevelupRequirements());
-        for (int i = 0; i <= 3; i++) {
+        detach();
+        blocks = footprint;
+        level = next;
+        levelupRequirements = new HashMap<>(level.getLevelupRequirements());
+        attach();
+        place(blocks);
+        save();
+        for (int i = 0; i < 4; i++) {
             Firework fw = location.getWorld().spawn(location.clone().add(new Vector(-3 + Main.RANDOM.nextInt(6), 3, -3 + Main.RANDOM.nextInt(6))), Firework.class);
             FireworkMeta meta = fw.getFireworkMeta();
             meta.addEffect(FireworkEffect.builder().trail(true).withColor(Color.RED).withFade(Color.LIME).withFlicker().with(Type.BURST).build());
             fw.setFireworkMeta(meta);
             fw.setMetadata("nodamage", new FixedMetadataValue(Main.getInstance(), true));
         }
-        build();
-        save();
+        return true;
     }
 
-    public void unbuild() {
-        Block block;
-        Location loc;
-        for (Entry<Block, UUID> cBlock : blockAssociation.entrySet()) {
-            if (cBlock.getValue().equals(treeuid)) {
-                block = cBlock.getKey();
-                loc = block.getLocation();
-                loc.getWorld().playEffect(loc, Effect.STEP_SOUND, block.getType());
-                block.setType(Material.AIR);
-                blockAssociation.remove(block);
-            }
+    void unbuild() {
+        for (Block block : blocks.keySet()) {
+            if (block.getY() >= location.getBlockY() && matches(block)) block.setType(Material.AIR, false);
         }
-        location.clone().add(0, -1, 0).getBlock().setType(Material.GRASS_BLOCK);
-    }
-
-    public void build() {
-        if (level.getStructureTemplate().canGrow(location)) {
-            blocks = level.getStructureTemplate().build(location);
-            for (Block block : blocks) {
-                blockAssociation.put(block, getTreeUID());
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                Block block = location.getBlock().getRelative(dx, 0, dz);
+                if (ownsPresent(block)) block.setType(Material.AIR, false);
             }
         }
     }
 
-    @SuppressWarnings("deprecation")
+    boolean ownsPresent(Block block) {
+        return block.getWorld().equals(location.getWorld()) && block.getY() == location.getBlockY()
+                && Math.abs(block.getX() - location.getBlockX()) <= 1 && Math.abs(block.getZ() - location.getBlockZ()) <= 1
+                && block.getType() == Material.PLAYER_HEAD && block.getState() instanceof Skull skull
+                && treeuid.toString().equals(skull.getPersistentDataContainer().get(PRESENT_TREE, PersistentDataType.STRING));
+    }
+
     public void spawnPresent() {
-        if (!location.getWorld().isChunkLoaded((int) location.getX() / 16, (int) location.getZ() / 16)) {
-            if (scheduledPresents + 1 <= 8)
-                scheduledPresents++;
-            return;
-        }
-
-        Location presentLoc = location.clone().add(-1 + Main.RANDOM.nextInt(3), 0, -1 + Main.RANDOM.nextInt(3));
-        Block pBlock = presentLoc.getBlock();
-
-        if (!pBlock.getType().isSolid() && pBlock.getType() != Material.SPRUCE_SAPLING) {
-            pBlock.setType(Material.PLAYER_HEAD);
-            BlockState state = pBlock.getState();
-
-            if (state instanceof Skull) {
-                Skull skull = (Skull) state;
-                Rotatable skullRotatable = (Rotatable) skull.getBlockData();
-                BlockFace face;
-
-                do {
-                    face = BlockFace.values()[Main.RANDOM.nextInt(BlockFace.values().length)];
-                } while (face == BlockFace.DOWN || face == BlockFace.UP || face == BlockFace.SELF);
-
-                skullRotatable.setRotation(face);
-
-                String textureUrl = Main.getHeads().get(Main.RANDOM.nextInt(Main.getHeads().size()));
-                PlayerProfile profile = Bukkit.createProfile(UUID.randomUUID());
-                PlayerTextures textures = profile.getTextures();
-                try {
-                    textures.setSkin(new URL(textureUrl));
-                    profile.setTextures(textures);
-                    skull.setPlayerProfile(profile);
-                    skull.update(true);
-                } catch (MalformedURLException e) {
-                    e.printStackTrace();
-                    Bukkit.getLogger().warning("[X-Mas] Invalid texture URL: " + textureUrl);
-                }
-            }
+        if (!built || !Main.presentsEnabled()) return;
+        if (!loaded(location.getBlock())) {
+            scheduledPresents = Math.min(8, scheduledPresents + 1);
+            save();
+        } else {
+            placePresent();
         }
     }
 
-    public boolean canLevelUp() {
-        return getLevelupRequirements().size() == 0;
-    }
-
-    public UUID getTreeUID() {
-        return treeuid;
-    }
-
-    public void save() {
-        TreeSerializer.saveTree(this);
-    }
-
-    public void end() {
-        unbuild();
-        // Bad code. Need it fast.
-        Block bl;
-        if ((bl = location.clone().add(1, 0, 0).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if ((bl = location.clone().add(-1, 0, 0).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if ((bl = location.clone().add(0, 0, 1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if ((bl = location.clone().add(0, 0, -1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-
-        if ((bl = location.clone().add(1, 0, 1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if ((bl = location.clone().add(-1, 0, -1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-
-        if ((bl = location.clone().add(-1, 0, 1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if ((bl = location.clone().add(1, 0, -1).getBlock()).getType() == Material.PLAYER_HEAD)
-            bl.setType(Material.AIR);
-        if (Main.resourceBack) {
-            bl = location.getBlock();
-            bl.setType(Material.CHEST);
-            Chest chest = (Chest) bl.getState();
-            Inventory inv = chest.getInventory();
-
-            inv.addItem(new ItemStack(Material.DIAMOND, 4));
-            inv.addItem(new ItemStack(Material.EMERALD, 1));
-            TreeLevel cLevel = TreeLevel.SAPLING;
-            while (cLevel != level) {
-                if (cLevel.getLevelupRequirements() != null && cLevel.getLevelupRequirements().size() > 0) {
-                    for (Entry<Material, Integer> currItem : cLevel.getLevelupRequirements().entrySet()) {
-                        inv.addItem(new ItemStack(currItem.getKey(), currItem.getValue()));
-                    }
-                }
-
-                if (cLevel.nextLevel == null)
-                    break;
-                cLevel = cLevel.nextLevel;
-            }
-
-            int count = 0;
-            for (Entry<Material, Integer> currItem : level.getLevelupRequirements().entrySet()) {
-                if (getLevelupRequirements().containsKey(currItem.getKey()))
-                    count = getLevelupRequirements().get(currItem.getKey());
-                if (currItem.getValue() - count > 0)
-                    inv.addItem(new ItemStack(currItem.getKey(), currItem.getValue() - count));
-                count = 0;
+    private boolean placePresent() {
+        Block base = location.getBlock();
+        List<Block> candidates = new ArrayList<>(8);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                Block block = base.getRelative(dx, 0, dz);
+                if (loaded(block) && block.getType().isAir() && !blockAssociation.containsKey(block)) candidates.add(block);
             }
         }
-        XMas.removeTree(this);
-    }
+        if (candidates.isEmpty()) return false;
+        var profile = Bukkit.createPlayerProfile(UUID.randomUUID());
+        PlayerTextures textures = profile.getTextures();
+        var heads = Main.getHeads();
+        textures.setSkin(heads.get(Main.RANDOM.nextInt(heads.size())));
+        profile.setTextures(textures);
 
-    public long getPresentCounter() {
-        return presentCounter;
-    }
-
-    public int getScheduledPresents() {
-        return scheduledPresents;
-    }
-
-    public boolean hasScheduledPresents() {
-        return scheduledPresents > 0;
+        Block block = candidates.get(Main.RANDOM.nextInt(candidates.size()));
+        block.setType(Material.PLAYER_HEAD, false);
+        Skull skull = (Skull) block.getState();
+        Rotatable rotation = (Rotatable) skull.getBlockData();
+        rotation.setRotation(ROTATIONS[Main.RANDOM.nextInt(ROTATIONS.length)]);
+        skull.setBlockData(rotation);
+        skull.setOwnerProfile(profile);
+        skull.getPersistentDataContainer().set(PRESENT_TREE, PersistentDataType.STRING, treeuid.toString());
+        return skull.update(false, false);
     }
 
     public void spawnScheduledPresents() {
-        for(int i = scheduledPresents; i > 0; i--)
-            spawnPresent();
-        scheduledPresents = 0;
+        if (!built || scheduledPresents == 0 || !Main.inProgress || !Main.presentsEnabled() || !loaded(location.getBlock())) return;
+        while (scheduledPresents > 0 && placePresent()) {
+            scheduledPresents--;
+            save();
+        }
+    }
+
+    public void save() { TreeSerializer.markDirty(this); }
+
+    public void end() {
+        Block root = location.getBlock();
+        boolean canPlaceChest = root.getType().isAir() || matches(root);
+        XMas.removeTree(this);
+        if (!Main.resourceBack) return;
+
+        Map<Material, Integer> refund = new EnumMap<>(Material.class);
+        refund.put(Material.DIAMOND, 4);
+        refund.put(Material.EMERALD, 1);
+        for (TreeLevel paid = TreeLevel.SAPLING; paid != level; paid = paid.getNextLevel()) {
+            paid.getLevelupRequirements().forEach((material, count) -> refund.merge(material, count, Integer::sum));
+        }
+        level.getLevelupRequirements().forEach((material, total) -> {
+            int contributed = total - levelupRequirements.getOrDefault(material, 0);
+            if (contributed > 0) refund.merge(material, contributed, Integer::sum);
+        });
+
+        Inventory chest = null;
+        if (canPlaceChest) {
+            root.setType(Material.CHEST);
+            chest = ((Chest) root.getState()).getBlockInventory();
+        }
+        for (var entry : refund.entrySet()) {
+            int remaining = entry.getValue();
+            while (remaining > 0) {
+                int count = Math.min(remaining, entry.getKey().getMaxStackSize());
+                ItemStack stack = new ItemStack(entry.getKey(), count);
+                if (chest == null) location.getWorld().dropItemNaturally(location, stack);
+                else chest.addItem(stack).values().forEach(item -> location.getWorld().dropItemNaturally(location, item));
+                remaining -= count;
+            }
+        }
     }
 }

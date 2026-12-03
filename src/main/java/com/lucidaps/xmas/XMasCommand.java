@@ -61,7 +61,8 @@ public class XMasCommand implements CommandExecutor, TabCompleter {
                 case "gifts": {
                     Random random = new Random();
                     for (MagicTree magicTree : XMas.getAllTrees()) {
-                        for (int i = 0; i < 3 + random.nextInt(4); i++) {
+                        int count = 3 + random.nextInt(4);
+                        for (int i = 0; i < count; i++) {
                             magicTree.spawnPresent();
                         }
                     }
@@ -70,8 +71,12 @@ public class XMasCommand implements CommandExecutor, TabCompleter {
                 }
                 case "reload": {
                     if (sender.hasPermission("xmas.admin")) { // Optional: Add permission check
-                        plugin.reloadPluginConfig();
-                        sender.sendMessage(ChatColor.GREEN + "X-Mas configuration reloaded!");
+                        try {
+                            plugin.reloadPluginConfig();
+                            sender.sendMessage(ChatColor.GREEN + "X-Mas configuration reloaded!");
+                        } catch (IllegalArgumentException ex) {
+                            sender.sendMessage(ChatColor.RED + ex.getMessage());
+                        }
                     } else {
                         sender.sendMessage(ChatColor.RED + "You don't have permission to use this command.");
                     }
@@ -149,7 +154,7 @@ public class XMasCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(GRAY + "Event Status: " + (Main.inProgress ? DARK_GREEN + "In Progress" : RED + "Holidays End"));
         if (Main.inProgress) {
             sender.sendMessage(DARK_GREEN + "Current Time: " + GREEN + sdf.format(System.currentTimeMillis()));
-            sender.sendMessage(DARK_GREEN + "Holidays end: " + RED + sdf.format(Main.endTime));
+            if (Main.autoEnd) sender.sendMessage(DARK_GREEN + "Holidays end: " + RED + sdf.format(Main.endTime));
         }
         sender.sendMessage(GREEN + "Auto-End: " + (Main.autoEnd ? DARK_GREEN + "Yes" : RED + "No") + GREEN + "    |    " + "Resource Back: " + (Main.resourceBack ? DARK_GREEN + "Yes" : "No"));
         sender.sendMessage("");
